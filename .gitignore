@@ -1,0 +1,18 @@
+# Supabase environment
+.supabase/
+.supabase-temp/
+.env
+.env.local
+.env.production
+.env.development
+.supabase/.env
+
+# Node stuff
+node_modules/
+npm-debug.log
+.DS_Store
+
+# OS / Editor junk
+*.log
+.vscode/
+.idea/
