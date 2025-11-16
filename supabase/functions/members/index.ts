@@ -140,6 +140,24 @@ serve(async (req) => {
 
       if (error) throw error;
 
+      // ✅ Add fee record automatically for this new member
+      const memberId = data[0].id;
+      const currentMonth = new Date().toLocaleString("default", {
+        month: "long",
+      });
+
+      const { error: feeError } = await supabase.from("fees").insert([
+        {
+          member_id: memberId,
+          amount: 0, // or initial fee amount logic
+          month: currentMonth,
+          status: "unpaid",
+          payment_date: null,
+        },
+      ]);
+
+      if (feeError) throw feeError;
+
       return new Response(
         JSON.stringify({ success: true, message: "Member added!", data }),
         {
