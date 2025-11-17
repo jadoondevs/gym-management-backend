@@ -1,6 +1,17 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// ---------- DATE HELPERS ----------
+
+// Returns YYYY-MM-DD for the 10th of (year, monthIndex)
+function formatTenth(year: number, monthIndex: number) {
+  const d = new Date(Date.UTC(year, monthIndex, 10));
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 serve(async (req) => {
   const corsHeaders = {
     "Access-Control-Allow-Origin": "*",
@@ -9,7 +20,6 @@ serve(async (req) => {
       "Content-Type, Authorization, apikey, x-client-info",
   };
 
-  // Handle preflight requests
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
@@ -21,9 +31,9 @@ serve(async (req) => {
       global: { headers: { Authorization: `Bearer ${supabaseKey}` } },
     });
 
-    // ----------------------
-    // GET: Fetch all members
-    // ----------------------
+    // ------------------------------
+    // GET MEMBERS
+    // ------------------------------
     if (req.method === "GET") {
       const { data, error } = await supabase.from("members").select("*");
       if (error) throw error;
@@ -34,16 +44,15 @@ serve(async (req) => {
       });
     }
 
-    // ----------------------
-    // POST: Add member + photo upload
-    // ----------------------
+    // ------------------------------
+    // POST → ADD MEMBER + INITIAL FEE RECORD
+    // ------------------------------
     if (req.method === "POST") {
       const contentType = req.headers.get("content-type") || "";
+
       if (!contentType.includes("multipart/form-data")) {
         return new Response(
-          JSON.stringify({
-            error: "Content-Type must be multipart/form-data",
-          }),
+          JSON.stringify({ error: "Content-Type must be multipart/form-data" }),
           { status: 400, headers: corsHeaders }
         );
       }
@@ -55,8 +64,7 @@ serve(async (req) => {
       const phone = formData.get("phone")?.toString();
       const membership_plan = formData.get("membership_plan")?.toString();
       const gender = formData.get("gender")?.toString();
-      const fee_due_date = formData.get("fee_due_date")?.toString();
-      const status = formData.get("status")?.toString() || "unpaid";
+      const status = formData.get("status")?.toString() || "active"; // ACTIVE vs INACTIVE
       const photo = formData.get("photo") as File | null;
 
       if (!name || !email || !phone || !membership_plan) {
@@ -66,62 +74,51 @@ serve(async (req) => {
         );
       }
 
-      // ----------------------
-      // Upload photo to bucket
-      // ----------------------
+      // ---------- PHOTO UPLOAD ----------
       let photo_url = "";
+
       if (photo) {
-        const fileExt = photo.name.split(".").pop();
+        const ext = photo.name.split(".").pop();
         const fileName = `${Date.now()}_${Math.random()
           .toString(36)
-          .substring(2)}.${fileExt}`;
-        const arrayBuffer = await photo.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuffer);
+          .substring(2)}.${ext}`;
 
-        const { data: uploaded, error: uploadError } = await supabase.storage
+        const buf = new Uint8Array(await photo.arrayBuffer());
+
+        const { error: uploadError } = await supabase.storage
           .from("member-photos")
-          .upload(fileName, bytes, {
+          .upload(fileName, buf, {
             contentType: photo.type,
-            cacheControl: "3600",
             upsert: false,
           });
 
-        console.log("UPLOAD RESULT:", uploaded, uploadError);
-
         if (uploadError) throw uploadError;
 
-        const { data: publicData } = supabase.storage
+        const { data: publicURL } = supabase.storage
           .from("member-photos")
           .getPublicUrl(fileName);
 
-        console.log("PUBLIC URL RESULT:", publicData);
-
-        photo_url = publicData?.publicUrl || "";
+        photo_url = publicURL?.publicUrl || "";
       }
 
-      // ----------------------
-      // Prevent duplicates
-      // ----------------------
-      const { data: existing, error: checkError } = await supabase
+      // ---------- DUPLICATE CHECK ----------
+      const { data: existing } = await supabase
         .from("members")
         .select("*")
         .or(`email.eq.${email},phone.eq.${phone}`);
 
-      if (checkError) throw checkError;
       if (existing && existing.length > 0) {
         return new Response(
           JSON.stringify({ error: "Member already exists." }),
           {
             status: 409,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
+            headers: corsHeaders,
           }
         );
       }
 
-      // ----------------------
-      // Insert new record
-      // ----------------------
-      const { data, error } = await supabase
+      // ---------- INSERT MEMBER ----------
+      const { data: memberInsert, error: memberError } = await supabase
         .from("members")
         .insert([
           {
@@ -130,46 +127,61 @@ serve(async (req) => {
             phone,
             membership_plan,
             gender,
-            fee_due_date,
-            status,
             join_date: new Date(),
+            status, // ACTIVE / INACTIVE
             photo_url,
           },
         ])
         .select();
 
-      if (error) throw error;
+      if (memberError) throw memberError;
 
-      // ✅ Add fee record automatically for this new member
-      const memberId = data[0].id;
-      const currentMonth = new Date().toLocaleString("default", {
-        month: "long",
-      });
+      const memberId = memberInsert[0].id;
 
+      // ---------------- DYNAMIC FEE MAP ----------------
+      const feeMap: Record<string, number> = {
+        silver: 2000,
+        gold: 3500,
+        platinum: 5000,
+        vip: 8000,
+      };
+
+      const feeAmount = feeMap[membership_plan.toLowerCase()] ?? 0;
+
+      // Month Name
+      const monthName = new Date().toLocaleString("default", { month: "long" });
+
+      // Due date = 10th
+      const now = new Date();
+      const dueDate = formatTenth(now.getFullYear(), now.getMonth());
+
+      // ---------- INSERT INITIAL FEE RECORD ----------
       const { error: feeError } = await supabase.from("fees").insert([
         {
           member_id: memberId,
-          amount: 0, // or initial fee amount logic
-          month: currentMonth,
-          status: "unpaid",
+          amount: feeAmount, // FEE AMOUNT ONLY STORED HERE
+          month: monthName,
+          status: "unpaid", // UNPAID / PAID / OVERDUE
           payment_date: null,
+          due_date: dueDate,
         },
       ]);
 
       if (feeError) throw feeError;
 
       return new Response(
-        JSON.stringify({ success: true, message: "Member added!", data }),
-        {
-          status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        }
+        JSON.stringify({
+          success: true,
+          message: "Member added successfully!",
+          member: memberInsert,
+        }),
+        { status: 200, headers: corsHeaders }
       );
     }
 
-    // ----------------------
-    // PUT: Update a member
-    // ----------------------
+    // ------------------------------
+    // PUT → UPDATE MEMBER
+    // ------------------------------
     if (req.method === "PUT") {
       const body = await req.json();
       const { id, ...updates } = body;
@@ -189,17 +201,21 @@ serve(async (req) => {
       if (error) throw error;
 
       return new Response(
-        JSON.stringify({ success: true, message: "Member updated", data }),
+        JSON.stringify({
+          success: true,
+          message: "Member updated",
+          data,
+        }),
         {
           status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
+          headers: corsHeaders,
         }
       );
     }
 
-    // ----------------------
-    // DELETE: Remove a member
-    // ----------------------
+    // ------------------------------
+    // DELETE MEMBER
+    // ------------------------------
     if (req.method === "DELETE") {
       const body = await req.json();
       const { id } = body;
@@ -219,15 +235,17 @@ serve(async (req) => {
       if (error) throw error;
 
       return new Response(
-        JSON.stringify({ success: true, message: "Member deleted", data }),
+        JSON.stringify({
+          success: true,
+          message: "Member deleted",
+          data,
+        }),
         {
           status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
+          headers: corsHeaders,
         }
       );
     }
-
-    //for unsupported methds
 
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
       status: 405,
@@ -237,7 +255,7 @@ serve(async (req) => {
     console.error("Error:", err);
     return new Response(JSON.stringify({ error: err.message }), {
       status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+      headers: corsHeaders,
     });
   }
 });

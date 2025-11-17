@@ -9,7 +9,7 @@ const supabase = createClient(
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
 const FROM_EMAIL = Deno.env.get("FROM_EMAIL");
 
-// Helper: send email through Resend API
+// ----------- Email Sender (Resend) -----------
 async function sendEmail(to: string, subject: string, text: string) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -17,23 +17,19 @@ async function sendEmail(to: string, subject: string, text: string) {
       Authorization: `Bearer ${RESEND_API_KEY}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      from: FROM_EMAIL,
-      to,
-      subject,
-      text,
-    }),
+    body: JSON.stringify({ from: FROM_EMAIL, to, subject, text }),
   });
 
   if (!res.ok) {
-    const errText = await res.text();
-    console.error("Email send failed:", errText);
+    console.error("Email send failed:", await res.text());
   }
 }
 
 serve(async () => {
   try {
-    // Fetch unpaid & overdue fees with member info
+    const today = new Date().toISOString().split("T")[0];
+
+    // Fetch unpaid and overdue fees with member info
     const { data: fees, error } = await supabase
       .from("fees")
       .select(
@@ -43,15 +39,17 @@ serve(async () => {
         amount,
         month,
         status,
-        reminder_sent,
-        fees_member_id_fkey (
+        payment_date,
+        due_date,
+        members (
           id,
           name,
-          email
+          email,
+          status
         )
       `
       )
-      .in("status", ["unpaid", "overdue"]);
+      .in("status", ["unpaid", "overdue"]); // check only unpaid & overdue
 
     if (error) throw error;
 
@@ -59,44 +57,56 @@ serve(async () => {
       return new Response(
         JSON.stringify({
           success: true,
+          message: "No pending or overdue fees.",
           updated: 0,
           reminders_sent: 0,
           reminders: [],
-          message: "No unpaid or overdue members found.",
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
+        { status: 200 }
       );
     }
 
     let updatedCount = 0;
     let remindersSent = 0;
-    const reminders = [];
+    const reminders: any[] = [];
 
     for (const fee of fees) {
-      const member = fee.fees_member_id_fkey;
+      const member = fee.members;
       if (!member) continue;
 
-      const subject = "Gym Fee Reminder 💪";
-      const message = `Hi ${member.name},\n\nThis is a friendly reminder that your gym fee for ${fee.month} is marked as "${fee.status}". Please make your payment as soon as possible to keep your membership active.\n\nStay strong,\nYour Gym Management Team 💪`;
+      // --- Step 1: Mark overdue if past due_date ---
+      if (fee.status === "unpaid" && fee.due_date < today) {
+        const { error: overdueError } = await supabase
+          .from("fees")
+          .update({ status: "overdue" })
+          .eq("id", fee.id);
 
-      // Send actual email
+        if (!overdueError) {
+          updatedCount++;
+          fee.status = "overdue"; // update local reference
+        }
+      }
+
+      // --- Step 2: Send daily email reminder ---
+      const subject = `Gym Fee Reminder - ${fee.month} Fee`;
+      const message =
+        `Hi ${member.name},\n\n` +
+        `This is a reminder that your gym fee for ${
+          fee.month
+        } is currently **${fee.status.toUpperCase()}**.\n\n` +
+        `Amount Due: ${fee.amount}\n` +
+        `Due Date: ${fee.due_date}\n\n` +
+        `Please make your payment at the earliest.\n\n` +
+        `Stay strong 💪\nYour Gym`;
+
       await sendEmail(member.email, subject, message);
 
       reminders.push({
         name: member.name,
         email: member.email,
-        message: `Reminder email sent for ${fee.status} fee.`,
+        status: fee.status,
+        message: `Reminder sent for ${fee.status}.`,
       });
-
-      // Update reminder_sent for unpaid fees only
-      if (fee.status === "unpaid" && !fee.reminder_sent) {
-        const { error: updateError } = await supabase
-          .from("fees")
-          .update({ reminder_sent: true })
-          .eq("id", fee.id);
-
-        if (!updateError) updatedCount++;
-      }
 
       remindersSent++;
     }
@@ -108,16 +118,13 @@ serve(async () => {
         reminders_sent: remindersSent,
         reminders,
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
+      { status: 200 }
     );
   } catch (err) {
-    console.error("Error:", err);
+    console.error("Fee Checker Error:", err);
     return new Response(
-      JSON.stringify({
-        success: false,
-        error: err.message,
-      }),
-      { status: 500, headers: { "Content-Type": "application/json" } }
+      JSON.stringify({ success: false, error: err.message }),
+      { status: 500 }
     );
   }
 });
