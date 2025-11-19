@@ -6,30 +6,86 @@ const supabase = createClient(
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 );
 
-const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
-const FROM_EMAIL = Deno.env.get("FROM_EMAIL");
+const BREVO_HOST = Deno.env.get("BREVO_HOST")!;
+const BREVO_PORT = Number(Deno.env.get("BREVO_PORT") || "587");
+const BREVO_USER = Deno.env.get("BREVO_USER")!;
+const BREVO_PASS = Deno.env.get("BREVO_PASS")!;
+const FROM_EMAIL = Deno.env.get("FROM_EMAIL")!;
 
-// ----------- Email Sender (Resend) -----------
+if (!BREVO_HOST || !BREVO_USER || !BREVO_PASS || !FROM_EMAIL) {
+  console.error(
+    "Missing one of BREVO_HOST / BREVO_USER / BREVO_PASS / FROM_EMAIL env vars."
+  );
+}
+
+// ---------- SMTP helper for STARTTLS ----------
+// improved sendEmail with dot-stuffing, CRLF, 8bit encoding and better headers
+// uses Brevo HTTP API v3 (smtp/email)
+// Brevo HTTP API sendEmail replacement
 async function sendEmail(to: string, subject: string, text: string) {
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${RESEND_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ from: FROM_EMAIL, to, subject, text }),
-  });
+  const API_KEY = Deno.env.get("BREVO_API_KEY");
+  const FROM_EMAIL = Deno.env.get("FROM_EMAIL"); // e.g. "Gym <shujahat2002@gmail.com>"
 
-  if (!res.ok) {
-    console.error("Email send failed:", await res.text());
+  if (!API_KEY || !FROM_EMAIL) {
+    console.error("Missing BREVO_API_KEY or FROM_EMAIL");
+    return { ok: false, error: "missing_credentials" };
+  }
+
+  // parse name & email from FROM_EMAIL if provided as "Name <email>"
+  let senderName: string | undefined = undefined;
+  let senderEmail = FROM_EMAIL;
+  const m = FROM_EMAIL.match(/^(.*)<([^>]+)>$/);
+  if (m) {
+    senderName = m[1].trim();
+    senderEmail = m[2].trim();
+  }
+
+  const payload = {
+    sender: { name: senderName || undefined, email: senderEmail },
+    to: [{ email: to }],
+    subject,
+    textContent: text,
+    htmlContent: text
+      .replace(/\r\n/g, "<br/>")
+      .replace(/\n/g, "<br/>"),
+  };
+
+  try {
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "api-key": API_KEY,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const bodyText = await res.text();
+    let bodyJson: any = null;
+    try { bodyJson = JSON.parse(bodyText); } catch { bodyJson = bodyText; }
+
+    if (!res.ok) {
+      console.error("Brevo API error:", res.status, bodyJson);
+      return { ok: false, status: res.status, error: bodyJson };
+    }
+
+    // success: Brevo returns messageId
+    return { ok: true, response: bodyJson };
+  } catch (err) {
+    console.error("Brevo fetch error:", err);
+    return { ok: false, error: String(err) };
   }
 }
 
+
+
+
+// ---------- Main Edge Function ----------
 serve(async () => {
   try {
     const today = new Date().toISOString().split("T")[0];
 
-    // Fetch unpaid and overdue fees with member info
     const { data: fees, error } = await supabase
       .from("fees")
       .select(
@@ -49,10 +105,9 @@ serve(async () => {
         )
       `
       )
-      .in("status", ["unpaid", "overdue"]); // check only unpaid & overdue
+      .in("status", ["unpaid", "overdue"]);
 
     if (error) throw error;
-
     if (!fees || fees.length === 0) {
       return new Response(
         JSON.stringify({
@@ -60,7 +115,6 @@ serve(async () => {
           message: "No pending or overdue fees.",
           updated: 0,
           reminders_sent: 0,
-          reminders: [],
         }),
         { status: 200 }
       );
@@ -72,9 +126,9 @@ serve(async () => {
 
     for (const fee of fees) {
       const member = fee.members;
-      if (!member) continue;
+      if (!member || !member.email) continue;
 
-      // --- Step 1: Mark overdue if past due_date ---
+      // Mark overdue if past due_date
       if (fee.status === "unpaid" && fee.due_date < today) {
         const { error: overdueError } = await supabase
           .from("fees")
@@ -83,32 +137,39 @@ serve(async () => {
 
         if (!overdueError) {
           updatedCount++;
-          fee.status = "overdue"; // update local reference
+          fee.status = "overdue";
         }
       }
 
-      // --- Step 2: Send daily email reminder ---
       const subject = `Gym Fee Reminder - ${fee.month} Fee`;
-      const message =
+      const plainText =
         `Hi ${member.name},\n\n` +
         `This is a reminder that your gym fee for ${
           fee.month
-        } is currently **${fee.status.toUpperCase()}**.\n\n` +
+        } is currently ${fee.status.toUpperCase()}.\n\n` +
         `Amount Due: ${fee.amount}\n` +
         `Due Date: ${fee.due_date}\n\n` +
         `Please make your payment at the earliest.\n\n` +
         `Stay strong 💪\nYour Gym`;
 
-      await sendEmail(member.email, subject, message);
-
-      reminders.push({
-        name: member.name,
-        email: member.email,
-        status: fee.status,
-        message: `Reminder sent for ${fee.status}.`,
-      });
-
-      remindersSent++;
+      // send via SMTP
+      const result = await sendEmail(member.email, subject, plainText);
+      if (result.ok) {
+        remindersSent++;
+        reminders.push({
+          name: member.name,
+          email: member.email,
+          status: fee.status,
+          message: `Reminder sent.`,
+        });
+      } else {
+        reminders.push({
+          name: member.name,
+          email: member.email,
+          status: fee.status,
+          message: `Send failed: ${result.error}`,
+        });
+      }
     }
 
     return new Response(
@@ -120,10 +181,10 @@ serve(async () => {
       }),
       { status: 200 }
     );
-  } catch (err) {
+  } catch (err: any) {
     console.error("Fee Checker Error:", err);
     return new Response(
-      JSON.stringify({ success: false, error: err.message }),
+      JSON.stringify({ success: false, error: err?.message || String(err) }),
       { status: 500 }
     );
   }
