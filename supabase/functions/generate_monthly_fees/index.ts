@@ -62,6 +62,8 @@ serve(async () => {
         .from("fees")
         .select("id")
         .eq("member_id", member.id)
+        // .eq("member_phone", member.phone)
+        // .eq("member_email", member.email)
         .eq("month", monthName);
 
       if (checkError) throw checkError;
@@ -76,6 +78,9 @@ serve(async () => {
         {
           member_id: member.id,
           amount: feeAmount,
+          member_phone: member.phone,
+          member_email: member.email,
+          member_name: member.name,
           month: monthName,
           status: "unpaid",
           payment_date: null,
