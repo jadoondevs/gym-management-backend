@@ -140,7 +140,6 @@ serve(async (req: Request) => {
       success: true,
       message: `Monthly fee generation complete for ${monthName}`,
       created,
-      asset: ASSET_URL,
       triggered_by: triggeredBy,
     };
     return new Response(JSON.stringify(result), {

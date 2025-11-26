@@ -7,6 +7,8 @@ import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { verifyAdminAuth } from "../utils/adminAuth.ts"; // <-- reusable helper
 
+
+
 /* helper: format 10th of month as YYYY-MM-DD */
 function formatTenth(year: number, monthIndex: number) {
   const d = new Date(Date.UTC(year, monthIndex, 10));
@@ -65,7 +67,7 @@ serve(async (req: Request) => {
         .order("id", { ascending: true });
       if (error) throw error;
       return new Response(
-        JSON.stringify({ success: true, data, asset: ASSET_URL }),
+        JSON.stringify({ success: true, data }),
         {
           status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" },

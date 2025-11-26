@@ -140,7 +140,6 @@ serve(async (req: Request) => {
           updated: 0,
           reminders_sent: 0,
           triggered_by: triggeredBy,
-          asset: ASSET_URL,
         }),
         { status: 200, headers: corsHeaders }
       );
@@ -206,7 +205,6 @@ serve(async (req: Request) => {
         reminders_sent: remindersSent,
         reminders,
         triggered_by: triggeredBy,
-        asset: ASSET_URL,
       }),
       { status: 200, headers: corsHeaders }
     );

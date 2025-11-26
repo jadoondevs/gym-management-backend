@@ -147,7 +147,6 @@ serve(async (req: Request) => {
               month,
               total: Number(total.toFixed(2)),
               expenses: data,
-              asset: ASSET_URL,
             }),
             { status: 200, headers: corsHeaders }
           );
@@ -165,7 +164,6 @@ serve(async (req: Request) => {
           JSON.stringify({
             success: true,
             grouped: groupExpensesWithDetails(data || []),
-            asset: ASSET_URL,
           }),
           { status: 200, headers: corsHeaders }
         );
@@ -214,7 +212,7 @@ serve(async (req: Request) => {
             title: payload.title,
             description: payload.description ?? null,
             amount: payload.amount ?? null,
-            date: payload.date ?? null,
+            date: payload.date ?? new Date(),
           },
         ])
         .select();
