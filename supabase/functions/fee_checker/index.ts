@@ -1,80 +1,28 @@
 // functions/fee-checker/index.ts
-// Fee checker with dual auth: x-cron-secret OR admin JWT (validated server-side).
-// Env required:
-// SUPABASE_URL
-// SUPABASE_SERVICE_ROLE_KEY
-// CRON_SECRET
-// BREVO_API_KEY
-// FROM_EMAIL
-//
-// Local uploaded asset path (for docs): sandbox:/mnt/data/d340ae72-3a37-47b3-b10c-893fe0812def.png
+// Dual auth: Cron OR Admin JWT (via verifyAdminAuth helper)
+// Fee overdue updates + Brevo reminders
 
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const ASSET_URL = "sandbox:/mnt/data/d340ae72-3a37-47b3-b10c-893fe0812def.png";
+import { verifyAdminAuth } from "../utils/adminAuth.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const CRON_SECRET = Deno.env.get("CRON_SECRET")!;
+const CRON_SECRET = (Deno.env.get("CRON_SECRET") || "").trim();
 
-const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY");
-const FROM_EMAIL = Deno.env.get("FROM_EMAIL");
+const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY")!;
+const FROM_EMAIL = Deno.env.get("FROM_EMAIL")!;
 
-if (!SUPABASE_URL || !SERVICE_ROLE_KEY || !CRON_SECRET) {
-  console.error(
-    "Missing required SUPABASE_URL or SERVICE_ROLE_KEY or CRON_SECRET env vars."
-  );
-}
-
-// create trusted supabase client
+// trusted server client
 const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   global: { headers: { Authorization: `Bearer ${SERVICE_ROLE_KEY}` } },
 });
 
-// helper: validate admin JWT using auth/v1/user endpoint
-async function getUserFromToken(bearerToken: string | null) {
-  if (!bearerToken) return null;
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${bearerToken}`,
-      apikey: SERVICE_ROLE_KEY,
-      Accept: "application/json",
-    },
-  });
-  if (!res.ok) return null;
-  try {
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-// helper: check admins table
-async function isAdmin(authUid: string | null) {
-  if (!authUid) return false;
-  const { data, error } = await supabase
-    .from("admins")
-    .select("id")
-    .eq("auth_uid", authUid)
-    .limit(1);
-  if (error) {
-    console.error("isAdmin error:", error);
-    return false;
-  }
-  return Array.isArray(data) && data.length > 0;
-}
-
-// Brevo HTTP send (re-using your payload approach)
+// ========== EMAIL SENDER ==========
 async function sendEmail(to: string, subject: string, text: string) {
-  if (!BREVO_API_KEY || !FROM_EMAIL) {
-    console.error("Missing BREVO_API_KEY or FROM_EMAIL");
-    return { ok: false, error: "missing_credentials" };
-  }
-
   let senderName: string | undefined = undefined;
   let senderEmail = FROM_EMAIL;
+
   const m = FROM_EMAIL.match(/^(.*)<([^>]+)>$/);
   if (m) {
     senderName = m[1].trim();
@@ -86,7 +34,7 @@ async function sendEmail(to: string, subject: string, text: string) {
     to: [{ email: to }],
     subject,
     textContent: text,
-    htmlContent: text.replace(/\r\n/g, "<br/>").replace(/\n/g, "<br/>"),
+    htmlContent: text.replace(/\n/g, "<br/>"),
   };
 
   try {
@@ -95,21 +43,22 @@ async function sendEmail(to: string, subject: string, text: string) {
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
-        "api-key": BREVO_API_KEY!,
+        "api-key": BREVO_API_KEY,
       },
       body: JSON.stringify(payload),
     });
-    const textBody = await res.text();
+
+    const body = await res.text();
+    let parsed;
     try {
-      const json = JSON.parse(textBody);
-      if (!res.ok) return { ok: false, status: res.status, error: json };
-      return { ok: true, response: json };
+      parsed = JSON.parse(body);
     } catch {
-      if (!res.ok) return { ok: false, status: res.status, error: textBody };
-      return { ok: true, response: textBody };
+      parsed = body;
     }
+
+    if (!res.ok) return { ok: false, error: parsed };
+    return { ok: true, response: parsed };
   } catch (err) {
-    console.error("Brevo fetch error:", err);
     return { ok: false, error: String(err) };
   }
 }
@@ -125,54 +74,39 @@ serve(async (req: Request) => {
     return new Response(null, { status: 204, headers: corsHeaders });
 
   try {
-    // ---- dual auth: cron secret OR admin JWT ----
-    const incomingCronSecret = (req.headers.get("x-cron-secret") || "").trim();
     let authorized = false;
     let triggeredBy: any = null;
 
-    if (incomingCronSecret && incomingCronSecret === CRON_SECRET) {
+    // ---- 1) CRON SECRET CHECK ----
+    const headerCron = (req.headers.get("x-cron-secret") || "").trim();
+    if (headerCron && headerCron === CRON_SECRET) {
       authorized = true;
-      triggeredBy = { method: "cron", detail: "x-cron-secret" };
-    } else {
-      // check Authorization bearer token
-      const authHeader = req.headers.get("authorization") || "";
-      const bearer = authHeader.toLowerCase().startsWith("bearer ")
-        ? authHeader.split(" ")[1]
-        : null;
-      if (!bearer) {
-        return new Response(
-          JSON.stringify({
-            code: 401,
-            message: "Missing authorization header or x-cron-secret",
-          }),
-          { status: 401, headers: corsHeaders }
-        );
-      }
-      const user = await getUserFromToken(bearer);
-      if (!user || !user.id) {
-        return new Response(
-          JSON.stringify({ code: 401, message: "Invalid JWT" }),
-          { status: 401, headers: corsHeaders }
-        );
-      }
-      const adminOk = await isAdmin(String(user.id));
-      if (!adminOk) {
-        return new Response(
-          JSON.stringify({ code: 403, message: "Forbidden: admin only" }),
-          { status: 403, headers: corsHeaders }
-        );
-      }
-      authorized = true;
-      triggeredBy = { method: "admin", id: user.id, email: user.email };
+      triggeredBy = { method: "cron" };
     }
 
-    if (!authorized)
-      return new Response(
-        JSON.stringify({ code: 401, message: "Unauthorized" }),
-        { status: 401, headers: corsHeaders }
-      );
+    // ---- 2) ADMIN JWT CHECK ----
+    if (!authorized) {
+      const auth = await verifyAdminAuth(req);
+      if (!auth.ok) {
+        return new Response(JSON.stringify({ error: auth.message }), {
+          status: auth.status,
+          headers: corsHeaders,
+        });
+      }
+      authorized = true;
+      triggeredBy = {
+        method: "admin",
+        id: auth.user.id,
+        email: auth.user.email,
+      };
+    }
 
-    // ---- main fee-check logic (unchanged) ----
+    // ---- AUTH SUCCESS ----
+
+    // ================================
+    //       MAIN FEE CHECK LOGIC
+    // ================================
+
     const today = new Date().toISOString().split("T")[0];
 
     const { data: fees, error } = await supabase
@@ -197,6 +131,7 @@ serve(async (req: Request) => {
       .in("status", ["unpaid", "overdue"]);
 
     if (error) throw error;
+
     if (!fees || fees.length === 0) {
       return new Response(
         JSON.stringify({
@@ -219,7 +154,7 @@ serve(async (req: Request) => {
       const member = fee.members;
       if (!member || !member.email) continue;
 
-      // Mark overdue if past due_date (string compare safe with YYYY-MM-DD)
+      // Mark overdue
       if (fee.status === "unpaid" && fee.due_date < today) {
         const { error: overdueError } = await supabase
           .from("fees")
@@ -232,18 +167,20 @@ serve(async (req: Request) => {
         }
       }
 
+      // Send email
       const subject = `Gym Fee Reminder - ${fee.month} Fee`;
-      const plainText =
+      const text =
         `Hi ${member.name},\n\n` +
         `This is a reminder that your gym fee for ${
           fee.month
-        } is currently ${String(fee.status).toUpperCase()}.\n\n` +
+        } is currently ${fee.status.toUpperCase()}.\n\n` +
         `Amount Due: ${fee.amount}\n` +
         `Due Date: ${fee.due_date}\n\n` +
         `Please make your payment at the earliest.\n\n` +
         `Stay strong 💪\nYour Gym`;
 
-      const result = await sendEmail(member.email, subject, plainText);
+      const result = await sendEmail(member.email, subject, text);
+
       if (result.ok) {
         remindersSent++;
         reminders.push({
@@ -276,8 +213,8 @@ serve(async (req: Request) => {
   } catch (err: any) {
     console.error("Fee Checker Error:", err);
     return new Response(
-      JSON.stringify({ success: false, error: err?.message || String(err) }),
-      { status: 500, headers: { "Content-Type": "application/json" } }
+      JSON.stringify({ success: false, error: err.message }),
+      { status: 500 }
     );
   }
 });

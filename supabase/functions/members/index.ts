@@ -5,9 +5,7 @@
 
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-/* Internal asset reference (your uploaded screenshot) */
-const ASSET_URL = "sandbox:/mnt/data/d340ae72-3a37-47b3-b10c-893fe0812def.png";
+import { verifyAdminAuth } from "../utils/adminAuth.ts"; // <-- reusable helper
 
 /* helper: format 10th of month as YYYY-MM-DD */
 function formatTenth(year: number, monthIndex: number) {
@@ -29,6 +27,15 @@ serve(async (req: Request) => {
     return new Response(null, { status: 204, headers: corsHeaders });
 
   try {
+    // ---- Admin auth (reusable) ----
+    const auth = await verifyAdminAuth(req);
+    if (!auth.ok) {
+      return new Response(JSON.stringify({ message: auth.message }), {
+        status: auth.status,
+        headers: corsHeaders,
+      });
+    }
+
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
     const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     if (!SUPABASE_URL || !SERVICE_ROLE_KEY) {
@@ -47,84 +54,6 @@ serve(async (req: Request) => {
     const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
       global: { headers: { Authorization: `Bearer ${SERVICE_ROLE_KEY}` } },
     });
-
-    // --------- AUTH HELPERS ---------
-    // validate JWT against auth/v1/user using SERVICE_ROLE_KEY
-    async function getUserFromToken(bearerToken: string | null) {
-      if (!bearerToken) return null;
-      const resp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${bearerToken}`,
-          apikey: SERVICE_ROLE_KEY, // IMPORTANT: use service role here
-          Accept: "application/json",
-        },
-      });
-      const text = await resp.text();
-      try {
-        const json = text ? JSON.parse(text) : null;
-        // debug: console.log('[getUserFromToken] status=', resp.status, json);
-        return resp.ok ? json : null;
-      } catch (err) {
-        // debug fallback
-        // console.log('[getUserFromToken] status=', resp.status, 'body=', text);
-        return null;
-      }
-    }
-
-    // Check if a given auth UID exists in public.admins
-    async function isAdmin(authUid: string | null) {
-      if (!authUid) return false;
-      const { data, error } = await supabase
-        .from("admins")
-        .select("id")
-        .eq("auth_uid", authUid)
-        .limit(1);
-      if (error) {
-        console.error("isAdmin check error:", error);
-        return false;
-      }
-      return Array.isArray(data) && data.length > 0;
-    }
-
-    // Extract bearer token from Authorization header
-    const authHeader = req.headers.get("authorization") || "";
-    const bearer = authHeader.toLowerCase().startsWith("bearer ")
-      ? authHeader.split(" ")[1]
-      : null;
-    if (!bearer) {
-      return new Response(
-        JSON.stringify({ code: 401, message: "Missing authorization header" }),
-        {
-          status: 401,
-          headers: corsHeaders,
-        }
-      );
-    }
-
-    // Validate token -> get user
-    const user = await getUserFromToken(bearer);
-    if (!user || !user.id) {
-      return new Response(
-        JSON.stringify({ code: 401, message: "Invalid JWT" }),
-        { status: 401, headers: corsHeaders }
-      );
-    }
-
-    // Check admin membership
-    const adminOk = await isAdmin(String(user.id));
-    if (!adminOk) {
-      return new Response(
-        JSON.stringify({ code: 403, message: "Forbidden: admin only" }),
-        {
-          status: 403,
-          headers: corsHeaders,
-        }
-      );
-    }
-
-    // If we reach here, caller is authenticated and is admin.
-    // Proceed with original members logic (with service role client)
 
     const method = req.method.toUpperCase();
 
