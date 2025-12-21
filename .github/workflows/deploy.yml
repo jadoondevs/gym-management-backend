@@ -41,7 +41,6 @@ jobs:
             fee_checker \
             generate_monthly_fees \
             update_fee \
-            send-reminders \
             upload-member-photos \
             monthly-profit \
             --no-verify-jwt
