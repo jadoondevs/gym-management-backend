@@ -1,0 +1,169 @@
+openapi: 3.0.3
+info:
+  title: Gym Management Backend API
+  description: |
+    Production-ready backend API for managing gym members, billing,
+    expenses, reports, and automated reminders.
+  version: 1.0.0
+
+servers:
+  - url: https://YOUR_PROJECT_ID.supabase.co/functions/v1
+    description: Supabase Edge Functions
+
+security:
+  - bearerAuth: []
+
+paths:
+
+  /members:
+    get:
+      summary: Get all members
+      tags: [Members]
+      responses:
+        "200":
+          description: List of members
+    post:
+      summary: Create a new member
+      tags: [Members]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Member"
+      responses:
+        "201":
+          description: Member created
+
+  /members/{id}:
+    get:
+      summary: Get member by ID
+      tags: [Members]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Member details
+    put:
+      summary: Update member
+      tags: [Members]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Member updated
+    delete:
+      summary: Delete member
+      tags: [Members]
+      responses:
+        "204":
+          description: Member deleted
+
+  /fees/generate:
+    post:
+      summary: Generate monthly fees
+      tags: [Billing]
+      responses:
+        "200":
+          description: Fees generated successfully
+
+  /payments:
+    post:
+      summary: Record a payment
+      tags: [Billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Payment"
+      responses:
+        "201":
+          description: Payment recorded
+
+  /expenses:
+    get:
+      summary: Get all expenses
+      tags: [Finance]
+      responses:
+        "200":
+          description: Expense list
+    post:
+      summary: Add new expense
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Expense"
+      responses:
+        "201":
+          description: Expense added
+
+  /reports/monthly:
+    get:
+      summary: Get monthly financial report
+      tags: [Reports]
+      responses:
+        "200":
+          description: Monthly report generated
+
+  /reminders/run:
+    post:
+      summary: Trigger automated reminders
+      tags: [Automation]
+      responses:
+        "200":
+          description: Reminders executed
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Member:
+      type: object
+      properties:
+        name:
+          type: string
+        phone:
+          type: string
+        membership_type:
+          type: string
+        join_date:
+          type: string
+          format: date
+
+    Payment:
+      type: object
+      properties:
+        member_id:
+          type: string
+        amount:
+          type: number
+        payment_date:
+          type: string
+          format: date
+
+    Expense:
+      type: object
+      properties:
+        title:
+          type: string
+        amount:
+          type: number
+        expense_date:
+          type: string
+          format: date
