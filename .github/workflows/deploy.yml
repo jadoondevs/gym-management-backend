@@ -34,4 +34,14 @@ jobs:
         run: supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
 
       - name: Deploy Edge Functions
-        run: supabase functions deploy --no-verify-jwt
+        run: |
+          supabase functions deploy \
+            expneses \
+            members \
+            fee_checker \
+            generate_monthly_fees \
+            update_fee \
+            send-reminders \
+            upload-member-photos \
+            monthly-profit \
+            --no-verify-jwt
