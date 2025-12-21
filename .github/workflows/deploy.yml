@@ -36,7 +36,7 @@ jobs:
       - name: Deploy Edge Functions
         run: |
           supabase functions deploy \
-            expneses \
+            expenses \
             members \
             fee_checker \
             generate_monthly_fees \
