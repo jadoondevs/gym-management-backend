@@ -16,20 +16,18 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 20
 
       - name: Install Supabase CLI
         run: |
-          npm install -g supabase
+          curl -fsSL https://get.supabase.com | sh
+          echo "$HOME/.supabase/bin" >> $GITHUB_PATH
 
       - name: Supabase Login
-        run: |
-          supabase login --access-token ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: supabase login --access-token ${{ secrets.SUPABASE_ACCESS_TOKEN }}
 
       - name: Link Supabase Project
-        run: |
-          supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
 
       - name: Deploy Edge Functions
-        run: |
-          supabase functions deploy --no-verify-jwt
+        run: supabase functions deploy --no-verify-jwt
