@@ -1,3 +1,5 @@
+![Deploy](https://github.com/jadoondevs/gym-management-backend/actions/workflows/deploy.yml/badge.svg)
+
 # 🏋️ Gym Management Backend API
 
 A **production-ready backend system** for gym management built with **Supabase, PostgreSQL, and Edge Functions**, designed to handle members, billing, expenses, reminders, and secure role-based access at scale.
