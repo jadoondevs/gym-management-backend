@@ -22,6 +22,10 @@ jobs:
         run: |
           curl -fsSL https://get.supabase.com | sh
           echo "$HOME/.supabase/bin" >> $GITHUB_PATH
+          supabase --version
+
+      - name: Ensure Supabase in PATH
+        run: echo "$HOME/.supabase/bin" >> $GITHUB_PATH
 
       - name: Supabase Login
         run: supabase login --access-token ${{ secrets.SUPABASE_ACCESS_TOKEN }}
