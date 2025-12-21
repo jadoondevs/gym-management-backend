@@ -103,6 +103,17 @@ All access control is enforced using **PostgreSQL Row Level Security (RLS)** —
 
 ---
 
+### 📘 API Documentation (OpenAPI / Swagger)
+
+This project includes a full **OpenAPI (Swagger) specification** for all endpoints.
+
+- Spec file: `docs/openapi.yaml`
+- Interactive Swagger UI supported
+- JWT Bearer authentication required for protected routes
+
+Use this documentation to explore request/response schemas and test endpoints without reading the source code.
+
+
 ## 🛠️ Setup & Installation
 
 ### Prerequisites
